@@ -102,6 +102,52 @@ def test_cartesian_output(N, dealias, dtype, output_scales, output_layout, paral
                 assert np.allclose(task[output_layout], task_saved)
 
 
+def check_grid_scales(dist, bases, output_scales):
+    """Check that saved grids match the data shape and the bases' grids for the output scales."""
+    u = dist.Field(name='u', bases=bases)
+    problem = d3.IVP([u])
+    problem.add_equation("dt(u) = 0")
+    solver = problem.build_solver("RK111")
+    with tempfile.TemporaryDirectory(dir='/tmp') as tempdir:
+        output = solver.evaluator.add_file_handler(tempdir, iter=1)
+        output.add_task(u, layout='g', name='u', scales=output_scales)
+        solver.evaluate_handlers([output])
+        # Check grids, skipping leading write axis
+        grids = dist.local_grids(*bases, scales=output_scales)
+        with h5py.File(f'{tempdir}/{pathlib.Path(tempdir).stem}_s1.h5', mode='r') as file:
+            dset = file['tasks']['u']
+            for axis, grid in enumerate(grids):
+                assert dset.shape[1+axis] == grid.size
+                saved_grid = dset.dims[1+axis][0][:]
+                assert saved_grid.shape == (grid.size,)
+                assert np.allclose(saved_grid, grid.ravel())
+
+
+@pytest.mark.parametrize('dtype', dtype_range)
+@pytest.mark.parametrize('output_scales', [(1/4, 1/2, 1), (1, 3/2, 1/2)])
+def test_cartesian_output_anisotropic_scales(dtype, output_scales):
+    """Test output grids for different scales along each axis in 3d FFC problem."""
+    c = d3.CartesianCoordinates('x', 'y', 'z')
+    d = d3.Distributor(c, dtype=dtype)
+    xb = d3.Fourier(c['x'], size=16, bounds=(0, 1), dealias=3/2, dtype=dtype)
+    yb = d3.Fourier(c['y'], size=16, bounds=(0, 2), dealias=3/2, dtype=dtype)
+    zb = d3.Chebyshev(c['z'], size=16, bounds=(0, 3), dealias=3/2)
+    check_grid_scales(d, (xb, yb, zb), output_scales)
+
+
+@pytest.mark.parametrize('dtype', dtype_range)
+@pytest.mark.parametrize('output_scales', [(1/4, 1/2, 1), (1, 3/2, 1/2)])
+def test_cylinder_output_anisotropic_scales(dtype, output_scales):
+    """Test output grids for different scales along each axis in periodic cylinder."""
+    cz = d3.Coordinate('z')
+    cp = d3.PolarCoordinates('phi', 'r')
+    c = d3.DirectProduct(cz, cp)
+    d = d3.Distributor(c, dtype=dtype)
+    zb = d3.Fourier(cz, size=16, bounds=(0, 1), dealias=3/2, dtype=dtype)
+    db = d3.DiskBasis(cp, (16, 8), radius=1, dealias=3/2, dtype=dtype)
+    check_grid_scales(d, (zb, db), output_scales)
+
+
 @pytest.mark.parametrize('basis', [build_disk, build_annulus])
 @pytest.mark.parametrize('Nphi', [12])
 @pytest.mark.parametrize('Nr', [6])
